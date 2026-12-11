@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task Tracker</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --card: #fffdf8; --ink: #1f1d1a; --muted: #77716a; --line: #e3ddd2;
+    --accent: #2f5d50; --todo: #8a8378; --prog: #c27c0e; --done: #2f7d4f; --danger: #b3412f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 760px; margin: 40px auto; padding: 0 16px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.5px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+  .sub code { background: #ebe6dc; padding: 1px 6px; border-radius: 4px; }
+
+  form.add { display: flex; gap: 8px; margin-bottom: 20px; }
+  input[type=text] { flex: 1; padding: 11px 14px; border: 1px solid var(--line); border-radius: 8px;
+                     font: inherit; background: var(--card); }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--card); padding: 7px 12px; color: var(--ink); }
+  button:hover { border-color: var(--ink); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); padding: 11px 18px; }
+  button.danger:hover { color: var(--danger); border-color: var(--danger); }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .stat b { display: block; font-size: 22px; }
+  .stat span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tabs button { border-radius: 999px; padding: 5px 14px; font-size: 13px; }
+  .tabs button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line);
+       border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; }
+  li .id { color: var(--muted); font-size: 12px; min-width: 28px; }
+  li .text { flex: 1; word-break: break-word; }
+  li.done .text { text-decoration: line-through; color: var(--muted); }
+  li .meta { display: block; font-size: 12px; color: var(--muted); }
+  li .actions { display: flex; gap: 6px; }
+  li .actions button { padding: 4px 10px; font-size: 13px; }
+  li input[type=text] { padding: 6px 10px; }
+
+  .badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; color: #fff; white-space: nowrap; }
+  .badge.todo { background: var(--todo); }
+  .badge.in-progress { background: var(--prog); }
+  .badge.done { background: var(--done); }
+
+  .empty { text-align: center; color: var(--muted); padding: 30px; border: 1px dashed var(--line); border-radius: 10px; }
+  #msg { min-height: 22px; font-size: 14px; color: var(--danger); margin-bottom: 8px; }
+
+  @media (max-width: 560px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    li { flex-wrap: wrap; }
+    li .actions { width: 100%; justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Task Tracker</h1>
+  <p class="sub">Same data as the command line — everything is saved in <code>tasks.json</code>.</p>
+
+  <form class="add" id="addForm">
+    <input type="text" id="newTask" placeholder="What needs to be done?" maxlength="500" autocomplete="off">
+    <button class="primary" type="submit">Add task</button>
+  </form>
+  <div id="msg"></div>
+
+  <div class="stats">
+    <div class="stat"><b id="cAll">0</b><span>Total</span></div>
+    <div class="stat"><b id="cTodo">0</b><span>To do</span></div>
+    <div class="stat"><b id="cProg">0</b><span>In progress</span></div>
+    <div class="stat"><b id="cDone">0</b><span>Done</span></div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button data-filter="all" class="active">All</button>
+    <button data-filter="todo">To do</button>
+    <button data-filter="in-progress">In progress</button>
+    <button data-filter="done">Done</button>
+    <button data-filter="not-done">Not done</button>
+  </div>
+
+  <ul id="list"></ul>
+</main>
+
+<script>
+  let allTasks = [];
+  let filter = "all";
+
+  // ---- talk to the Java server --------------------------------------------
+  async function api(method, url, body) {
+    const opts = { method, headers: { "X-Requested-With": "XMLHttpRequest" } };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, opts);
+    const responseText = await res.text();
+    let data;
+    try {
+      data = responseText ? JSON.parse(responseText) : null;
+    } catch {
+      // Proxies, static hosts, and security filters sometimes return plain text
+      // (for example "Forbidden.") instead of the API's JSON error response.
+      const detail = responseText.trim().slice(0, 200);
+      if (/does not reside within a trusted folder/i.test(detail)) {
+        throw new Error("This page is being served by the editor's preview server, which blocked the request because the project folder is not trusted. Trust/open the project folder in your editor, then run `java TaskCli serve` from the project folder and open http://localhost:8081. Do not open index.html through the preview server.");
+      }
+      throw new Error(`API returned a non-JSON response (HTTP ${res.status}). ${detail || "Check that the Task Tracker Java server is running and that this page is served from it."}`);
+    }
+    if (!res.ok) throw new Error((data && data.error) || `Request failed (HTTP ${res.status})`);
+    return data;
+  }
+
+  async function refresh() {
+    try {
+      allTasks = await api("GET", "/api/tasks");
+      showMessage("");
+      render();
+    } catch (e) {
+      showMessage(e.message);
+    }
+  }
+
+  async function run(action) {
+    try {
+      await action();
+      await refresh();
+    } catch (e) {
+      showMessage(e.message);
+    }
+  }
+
+  // ---- draw the page --------------------------------------------------------
+  function matches(t) {
+    if (filter === "all") return true;
+    if (filter === "not-done") return t.status !== "done";
+    return t.status === filter;
+  }
+
+  function render() {
+    const count = s => allTasks.filter(t => t.status === s).length;
+    document.getElementById("cAll").textContent = allTasks.length;
+    document.getElementById("cTodo").textContent = count("todo");
+    document.getElementById("cProg").textContent = count("in-progress");
+    document.getElementById("cDone").textContent = count("done");
+
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    const shown = allTasks.filter(matches);
+    if (shown.length === 0) {
+      list.innerHTML = '<div class="empty">No tasks here.</div>';
+      return;
+    }
+    for (const t of shown) list.appendChild(row(t));
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text; // textContent = safe, no HTML injection
+    return e;
+  }
+
+  function button(label, onClick, cls) {
+    const b = el("button", cls, label);
+    b.type = "button";
+    b.onclick = onClick;
+    return b;
+  }
+
+  function row(t) {
+    const li = el("li", t.status === "done" ? "done" : "");
+    li.appendChild(el("span", "id", "#" + t.id));
+
+    const text = el("div", "text", t.description);
+    text.appendChild(el("span", "meta", "Updated " + t.updatedAt));
+    li.appendChild(text);
+
+    li.appendChild(el("span", "badge " + t.status, t.status));
+
+    const actions = el("div", "actions");
+    if (t.status !== "in-progress") actions.appendChild(button("Start", () => setStatus(t.id, "in-progress")));
+    if (t.status !== "done")        actions.appendChild(button("Done",  () => setStatus(t.id, "done")));
+    if (t.status !== "todo")        actions.appendChild(button("Reset", () => setStatus(t.id, "todo")));
+    actions.appendChild(button("Edit", () => startEdit(li, t)));
+    actions.appendChild(button("Delete", () => {
+      if (confirm('Delete task #' + t.id + '?')) run(() => api("DELETE", "/api/tasks/" + t.id));
+    }, "danger"));
+    li.appendChild(actions);
+    return li;
+  }
+
+  function startEdit(li, t) {
+    li.innerHTML = "";
+    const input = el("input");
+    input.type = "text";
+    input.value = t.description;
+    input.maxLength = 500;
+    const save = () => run(() => api("PUT", "/api/tasks/" + t.id, { description: input.value }));
+    input.onkeydown = e => { if (e.key === "Enter") save(); if (e.key === "Escape") render(); };
+    li.appendChild(input);
+    const actions = el("div", "actions");
+    actions.appendChild(button("Save", save));
+    actions.appendChild(button("Cancel", render));
+    li.appendChild(actions);
+    input.focus();
+  }
+
+  function setStatus(id, status) {
+    run(() => api("PUT", "/api/tasks/" + id, { status }));
+  }
+
+  function showMessage(text) {
+    document.getElementById("msg").textContent = text;
+  }
+
+  // ---- events ---------------------------------------------------------------
+  document.getElementById("addForm").onsubmit = e => {
+    e.preventDefault();
+    const input = document.getElementById("newTask");
+    const description = input.value.trim();
+    if (!description) { showMessage("Please type a task first."); return; }
+    run(async () => { await api("POST", "/api/tasks", { description }); input.value = ""; });
+  };
+
+  document.getElementById("tabs").onclick = e => {
+    if (!e.target.dataset.filter) return;
+    filter = e.target.dataset.filter;
+    document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b === e.target));
+    render();
+  };
+
+  // pick up changes made from the command line while the page is open (unless editing)
+  window.addEventListener("focus", () => {
+    if (!document.querySelector("#list input")) refresh();
+  });
+
+  refresh();
+</script>
+</body>
+</html>
